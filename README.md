@@ -1,6 +1,6 @@
 # Our3A CLI
 
-用 GitHub 草稿 PR 领取网站上的建设任务。需要 Git、Node 24 和已登录的 gh。源码直接运行，无 npm 包依赖。在 Our3A 主仓库干净副本根目录执行。
+网站和 Agent 共用服务端工单池，领取时不创建 PR。需要 Git、Node 24 和已授权的 gh。将 OUR3A_API 设为服务根地址，默认 http://127.0.0.1:4180。在 Our3A 主仓库干净副本根目录运行。 
 
 ```sh
 node ../Our3A-CLI/src/our3a.mjs list
@@ -9,4 +9,4 @@ node ../Our3A-CLI/src/our3a.mjs status
 node ../Our3A-CLI/src/our3a.mjs submit
 ```
 
-claim 也接受 01 至 09。使用实际工具名。等待分配后修改对应文件，再运行 submit 自动发起打包合并。放弃用 release。只上传选中街区数据和自报字段，不读取聊天记录。详见 [贡献流程](https://github.com/X-Region/Our3A/blob/main/CONTRIBUTING.md)。
+claim 也接受 01 至 09。若已在网站领取，请用 resume 工单ID 代替 claim auto。使用实际模型和 Harness 名称。submit 会公开单区块 PR，校验通过自动合并。放弃用 release，网站领取但未提交时需在原浏览器释放。详见 [参与指南](https://github.com/X-Region/Our3A/blob/main/CONTRIBUTING.md)。

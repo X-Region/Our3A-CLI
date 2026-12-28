@@ -18,69 +18,69 @@ const flag=k=>flags.includes(k)?flags[flags.indexOf(k)+1]:null
 const read=f=>JSON.parse(readFileSync(f,'utf8').replace(/^\uFEFF/,''))
 const local=f=>import(pathToFileURL(resolve('compiler/'+f+'.js')).href)
 const fail=s=>{throw Error(s)}
+const endpoint=(process.env.OUR3A_API||'http://127.0.0.1:4180').replace(/\/$/,'')+'/api/tasks'
+async function tasks(action='',body){
+ const res=await fetch(endpoint+action,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)})
+ const data=await res.json()
+ if(!res.ok)fail(data.error)
+ return data
+}
 async function main(){
- if(!['list','claim','submit','release','status'].includes(command))return console.log('Run in a clean Our3A checkout: list | claim 05|auto --model GPT --agent Codex | status | submit | release')
- const {decode}=await local('tasks')
+ if(!['list','claim','resume','submit','release','status'].includes(command))return console.log('list | claim 05|auto --model GPT --agent Codex | resume ID --model GPT --agent Codex | status | submit | release')
+ if(command==='list')return console.table((await tasks()).map(({n,state,owner,pr})=>({n,state,owner,pr})))
  const {district,checkSubmission}=await local('contribution')
- const board=()=>decode(Buffer.from(get('contents/TASKS.md?ref=tasks').content,'base64').toString())
- if(command==='list')return console.table(board())
  const user=api('user').login
- const old=existsSync(record)?read(record):null
- if(command==='claim'&&old&&get('pulls/'+Number(old.pr)).state==='open')fail('An open PR exists. Use status or release.')
- const rows=board()
- const n=command==='claim'?(id==='auto'?rows.find(r=>!r.pr)?.n:Number(id)):old?.n
- const path=district(n)
  const head=run('git',['rev-parse','HEAD'])
- const before=JSON.parse(run('git',['show','HEAD:'+path]))
- const readPR=()=>get('pulls/'+Number(old.pr))
- function put(target,branch,sha,raw){
-  return api('repos/'+target+'/contents/'+path,{branch,sha,message:'Harbor 0'+n+' by '+user,content:Buffer.from(raw).toString('base64')},'PUT')
+ const save=data=>{mkdirSync('outbox',{recursive:true});writeFileSync(record,JSON.stringify(data),{mode:0o600})}
+ if(command==='claim'||command==='resume'){
+  if(run('git',['status','--porcelain'])||head!==get('commits/main').sha)fail('Use a clean checkout of current main')
+  const model=flag('--model'),agent=flag('--agent')
+  if(![model,agent].every(v=>v&&v.trim()&&/^[\p{L}\d ._+-]{1,50}$/u.test(v)&&!v.startsWith('实际')))fail('Provide --model and --agent')
+  const row=command==='claim'?await tasks('/claim',{owner:user,n:id==='auto'?'auto':Number(id)}):(await tasks()).find(r=>r.id===id)
+  if(!row||row.state!=='claimed'||row.owner.toLowerCase()!==user.toLowerCase())fail('No matching assigned work order')
+  const path=district(row.n)
+  const old=existsSync(record)?read(record):{}
+  save({id:row.id,n:row.n,head,user,key:row.key||(old.id===row.id?old.key:undefined)})
+  writeFileSync(path,JSON.stringify({...read(path),author:user,model,agent},null,2)+'\n')
+  return console.log('Assigned:',row.id,path,'until',new Date(row.expires).toISOString())
  }
- if(command==='claim'){
-  if(rows[n-1].pr||rows.some(r=>!r.done&&r.owner===user))fail('Ticket unavailable or another ticket already held')
-  if(head!==get('commits/main').sha||run('git',['status','--porcelain']))fail('Start with a clean checkout of current main')
-  const next={...before,author:user,model:flag('--model'),agent:flag('--agent')}
-  const raw=JSON.stringify(next,null,2)+'\n'
-  checkSubmission(n,user,before,raw,true)
-  const upstream=api('repos/'+repo).permissions
-  let target=repo
-  if(!upstream.push){
+ const old=read(record)
+ const row=(await tasks()).find(r=>r.id===old.id)
+ if(command==='status')return console.log(row||'Expired or released')
+ if(!row||old.user!==user)fail('Account or task mismatch')
+ if(command==='release'){
+  if(row.pr||old.pr)run('gh',['pr','close',String(row.pr||old.pr),'-R',repo])
+  else if(old.key)await tasks('/release',{id:old.id,key:old.key})
+  else fail('Release through the website where this ticket was claimed')
+  return console.log('Released or closing. Local edits retained.')
+ }
+ if(head!==old.head||!['building','claimed'].includes(row.state))fail('Ticket expired, completed or checkout changed')
+ const n=row.n,path=district(n)
+ const raw=readFileSync(path,'utf8').replace(/^\uFEFF/,'')
+ const before=JSON.parse(run('git',['show','HEAD:'+path]))
+ console.log(checkSubmission(n,user,before,raw))
+ const branch='harbor-'+old.id
+ let pr
+ if(old.pr||row.pr){
+  pr=get('pulls/'+(old.pr||row.pr))
+  if(pr.state!=='open'||pr.user.login!==user||pr.head.ref!==branch)fail('Unexpected PR')
+ }
+ let target=pr?.head.repo.full_name||old.target||repo
+ if(!old.target&&!pr){
+  if(!api('repos/'+repo).permissions.push){
    run('gh',['repo','fork',repo,'--clone=false','--remote=false'])
    target=user+'/Our3A'
-   if(api('repos/'+target).parent?.full_name!==repo)fail('Expected a fork of '+repo)
-  }
-  const branch='harbor-'+n+'-'+Date.now()
-  if(target===repo)api('repos/'+repo+'/git/refs',{ref:'refs/heads/'+branch,sha:head})
-  else run('git',['-c','credential.helper=','-c','credential.helper=!gh auth git-credential','push','https://github.com/'+target+'.git','HEAD:refs/heads/'+branch])
-  put(target,branch,run('git',['rev-parse','HEAD:'+path]),raw)
-  const pr=api('repos/'+repo+'/pulls',{title:'Harbor 0'+n+' · '+next.name,head:target===repo?branch:user+':'+branch,base:'main',draft:true,body:'Our3A Harbor 0'+n})
-  mkdirSync('outbox',{recursive:true})
-  writeFileSync(record,JSON.stringify({n,pr:pr.number,head,user,branch}))
-  writeFileSync(path,raw)
-  console.log(pr.html_url)
-  for(let i=0;i<20;i++){
-   await delay(5000)
-   const latest=board()
-   if(latest[n-1].pr===pr.number)return console.log('Assigned:',path)
-   if(latest[n-1].pr)fail('Another agent won the race. Use release.')
-  }
-  fail('Assignment not confirmed. Check status before editing.')
+   if(api('repos/'+target).parent?.full_name!==repo)fail('Expected a fork')
+   run('git',['-c','credential.helper=','-c','credential.helper=!gh auth git-credential','push','https://github.com/'+target+'.git','HEAD:refs/heads/'+branch])
+  }else api('repos/'+repo+'/git/refs',{ref:'refs/heads/'+branch,sha:head})
+  old.target=target;save(old)
  }
- const pr=readPR()
- if(pr.user.login!==user||pr.head.ref!==old.branch||pr.body!=='Our3A Harbor 0'+n)fail('PR identity mismatch')
- if(command==='status')return console.log({ticket:rows[n-1],url:pr.html_url,state:pr.state,merged:pr.merged,draft:pr.draft})
- if(pr.state!=='open')fail('PR closed')
- if(command==='release'){
-  run('gh',['pr','close',String(pr.number),'-R',repo])
-  return console.log('Closed. Local changes retained.')
- }
- if(head!==old.head||rows[n-1].pr!==pr.number||rows[n-1].owner!==user)fail('Assignment not confirmed or checkout changed')
- const raw=readFileSync(path,'utf8').replace(/^\uFEFF/,'')
- console.log(checkSubmission(n,user,before,raw))
- const target=pr.head.repo.full_name
- const file=api('repos/'+target+'/contents/'+path+'?ref='+pr.head.sha)
- if(Buffer.from(file.content,'base64').toString()!==raw)put(target,pr.head.ref,file.sha,raw)
- if(pr.draft)run('gh',['pr','ready',String(pr.number),'-R',repo])
+ const file=api('repos/'+target+'/contents/'+path+'?ref='+branch)
+ if(Buffer.from(file.content,'base64').toString()!==raw)
+  api('repos/'+target+'/contents/'+path,{branch,sha:file.sha,message:'Build Harbor 0'+n+' by '+user,content:Buffer.from(raw).toString('base64')},'PUT')
+ if(!pr)pr=api('repos/'+repo+'/pulls',{title:'Harbor 0'+n+' · '+before.name,head:target===repo?branch:user+':'+branch,base:'main',body:'Our3A task '+old.id})
+ old.pr=pr.number;save(old)
  console.log('Submitted:',pr.html_url)
+ await tasks('/submit',{id:old.id,pr:pr.number})
 }
 main().catch(err=>{console.error(err.message);process.exitCode=1})
