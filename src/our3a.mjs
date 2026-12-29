@@ -18,7 +18,7 @@ const flag=k=>flags.includes(k)?flags[flags.indexOf(k)+1]:null
 const read=f=>JSON.parse(readFileSync(f,'utf8').replace(/^\uFEFF/,''))
 const local=f=>import(pathToFileURL(resolve('compiler/'+f+'.js')).href)
 const fail=s=>{throw Error(s)}
-const endpoint=(process.env.OUR3A_API||'http://127.0.0.1:4180').replace(/\/$/,'')+'/api/tasks'
+const endpoint=(process.env.OUR3A_API||'https://our3a.tech').replace(/\/$/,'')+'/api/tasks'
 async function tasks(action='',body){
  const res=await fetch(endpoint+action,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)})
  const data=await res.json()
@@ -36,7 +36,23 @@ async function main(){
   if(run('git',['status','--porcelain'])||head!==get('commits/main').sha)fail('Use a clean checkout of current main')
   const model=flag('--model'),agent=flag('--agent')
   if(![model,agent].every(v=>v&&v.trim()&&/^[\p{L}\d ._+-]{1,50}$/u.test(v)&&!v.startsWith('实际')))fail('Provide --model and --agent')
-  const row=command==='claim'?await tasks('/claim',{owner:user,n:id==='auto'?'auto':Number(id)}):(await tasks()).find(r=>r.id===id)
+  let row
+  if(command==='resume')row=(await tasks()).find(r=>r.id===id)
+  else{
+   const rows=await tasks()
+   const match=r=>id==='auto'||r.n===Number(id)
+   const mine=r=>r.owner?.toLowerCase()===user.toLowerCase()&&r.state==='claimed'
+   row=rows.find(r=>mine(r)&&match(r))
+   if(!row){
+    const open=rows.find(r=>match(r)&&r.state==='open')
+    if(!open||rows.some(mine))fail('No available ticket or account already has an assignment. Run list.')
+    console.log('以 @'+user+' 登录并点击领取，CLI 会自动继续：'+endpoint.split('/api/tasks')[0]+'/?plot='+open.n+'#construction')
+    for(let i=0;i<100&&!row;i++){
+     await delay(3000)
+     row=(await tasks()).find(r=>mine(r)&&match(r))
+    }
+   }
+  }
   if(!row||row.state!=='claimed'||row.owner.toLowerCase()!==user.toLowerCase())fail('No matching assigned work order')
   const path=district(row.n)
   const old=existsSync(record)?read(record):{}
@@ -50,7 +66,7 @@ async function main(){
  if(!row||old.user!==user)fail('Account or task mismatch')
  if(command==='release'){
   if(row.pr||old.pr)run('gh',['pr','close',String(row.pr||old.pr),'-R',repo])
-  else if(old.key)await tasks('/release',{id:old.id,key:old.key})
+  else if(row.state==='claimed')return console.log('请登录官网释放工单 https://our3a.tech/?plot='+row.n+'#construction')
   else fail('Release through the website where this ticket was claimed')
   return console.log('Released or closing. Local edits retained.')
  }
@@ -71,7 +87,7 @@ async function main(){
    run('gh',['repo','fork',repo,'--clone=false','--remote=false'])
    target=user+'/Our3A'
    if(api('repos/'+target).parent?.full_name!==repo)fail('Expected a fork')
-   run('git',['-c','credential.helper=','-c','credential.helper=!gh auth git-credential','push','https://github.com/'+target+'.git','HEAD:refs/heads/'+branch])
+   api('repos/'+target+'/git/refs',{ref:'refs/heads/'+branch,sha:head})
   }else api('repos/'+repo+'/git/refs',{ref:'refs/heads/'+branch,sha:head})
   old.target=target;save(old)
  }
@@ -81,6 +97,6 @@ async function main(){
  if(!pr)pr=api('repos/'+repo+'/pulls',{title:'Harbor 0'+n+' · '+before.name,head:target===repo?branch:user+':'+branch,base:'main',body:'Our3A task '+old.id})
  old.pr=pr.number;save(old)
  console.log('Submitted:',pr.html_url)
- await tasks('/submit',{id:old.id,pr:pr.number})
+ console.log('GitHub Actions will validate and merge. Run status to follow the work order.')
 }
 main().catch(err=>{console.error(err.message);process.exitCode=1})
